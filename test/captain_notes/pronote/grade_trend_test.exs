@@ -5,6 +5,68 @@ defmodule CaptainNotes.Pronote.GradeTrendTest do
   defp snapshot(id, time, score, scale \\ "20"),
     do: %{id: id, observed_at: time, data: %{"overall" => score, "overall_out_of" => scale}}
 
+  test "subject history follows the official pair across rotating IDs and ignores other subjects" do
+    first = ~U[2026-09-01 08:00:00Z]
+    second = ~U[2026-09-02 08:00:00Z]
+    latest = ~U[2026-09-02 18:00:00Z]
+    last = ~U[2026-09-03 08:00:00Z]
+    subject = "ANGLAIS LV1 > P.Orale"
+
+    history =
+      for {id, date, score, classroom} <- [
+            {1, first, "7,5", "6"},
+            {2, second, "8", "6"},
+            {3, latest, "7,5", "6,5"},
+            {4, last, "7,50", "6,50"}
+          ] do
+        %{
+          id: id,
+          observed_at: date,
+          data: %{
+            "overall" => "18",
+            "overall_out_of" => "20",
+            "averages" => [
+              %{"subject" => "ANGLAIS LV1 > P.Ecrite", "score" => "20", "out_of" => "20"},
+              %{
+                "id" => "rotated-#{id}",
+                "subject" => subject,
+                "score" => score,
+                "average" => classroom,
+                "out_of" => "10"
+              }
+            ]
+          }
+        }
+      end
+
+    assert GradeTrend.subject_points(Enum.reverse(history), subject) == [
+             {first, 15.0},
+             {latest, 15.0}
+           ]
+
+    assert GradeTrend.subject_points(history, subject, :average) == [
+             {first, 12.0},
+             {latest, 13.0}
+           ]
+
+    assert GradeTrend.subject_points(history, "Maths") == []
+  end
+
+  test "subject history does not invent missing averages or scales" do
+    for {score, scale} <- [{nil, "20"}, {"Absent", "20"}, {"12", nil}, {"12", "0"}, {"21", "20"}] do
+      snapshot = %{
+        id: 1,
+        observed_at: ~U[2026-09-01 08:00:00Z],
+        data: %{"averages" => [%{"subject" => "Maths", "score" => score, "out_of" => scale}]}
+      }
+
+      assert GradeTrend.subject_points([snapshot], "Maths") == []
+      assert GradeTrend.subject_points([snapshot], "Maths", :average) == []
+    end
+
+    assert GradeTrend.subject_points([snapshot(1, ~U[2026-09-01 08:00:00Z], "15")], "Maths") == []
+  end
+
   test "keeps only the latest official values per day in chronological order" do
     first = ~U[2026-09-01 08:00:00Z]
     second = ~U[2026-09-01 12:00:00Z]

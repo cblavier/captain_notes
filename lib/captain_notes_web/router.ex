@@ -35,6 +35,8 @@ defmodule CaptainNotesWeb.Router do
     live_session :authenticated, on_mount: [CaptainNotesWeb.Auth] do
       live "/:child/:section/new", MessageComposeLive, :new
       live "/:child/:section/:discussion/reply", MessageComposeLive, :reply
+      live "/:child/notes/matiere/:subject", DashboardLive, :subject
+      live "/:child/notes/simulation", DashboardLive, :simulation
       live "/", DashboardLive, :index
       live "/:child", DashboardLive, :index
       live "/:child/:section", DashboardLive, :index

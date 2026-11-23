@@ -58,7 +58,7 @@
     <section
       id="grades-content"
       aria-labelledby="nav-notes"
-      hidden={@section != "notes"}
+      hidden={@section != "notes" || @open_subject != nil || @simulating_grade}
       class="space-y-6"
       data-panel={@grades_panel}
     >
@@ -78,35 +78,14 @@
       </nav>
       <div class="grid items-start gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <div id="grade-averages" class="min-w-0 space-y-6">
-          <div
+          <.average_summary
             :if={!@loading && !@grades_error && !@error}
-            class="card min-w-0 border border-base-300 bg-base-100"
-          >
-            <div class="card-body overall-summary gap-5 p-5 sm:p-6">
-              <CaptainNotesWeb.GradeTrendChart.chart
-                points={@grade_trend}
-                class_points={@class_grade_trend}
-              />
-              <div class="overall-summary-text space-y-3">
-                <div class="flex items-baseline gap-3">
-                  <h3 class="text-lg font-medium text-neutral-700 dark:text-neutral-300">
-                    Moyenne générale
-                  </h3>
-                  <p
-                    id="overall-average"
-                    class="whitespace-nowrap text-3xl font-semibold text-[var(--day-ink)]"
-                  >
-                    <% [score | scale] =
-                      String.split(mark(@overall, @overall_out_of), " / ", parts: 2) %>
-                    {score}<span :for={out_of <- scale} class="text-lg font-medium"> / {out_of}</span>
-                  </p>
-                </div>
-                <p id="class-overall-average" class="text-sm text-base-content/60">
-                  Moyenne de classe : {mark(@class_overall, @overall_out_of)}
-                </p>
-              </div>
-            </div>
-          </div>
+            score={@overall}
+            class_score={@class_overall}
+            out_of={@overall_out_of}
+            points={@grade_trend}
+            class_points={@class_grade_trend}
+          />
           <div class="card min-w-0 border border-base-300 bg-base-100">
             <div class="card-body gap-5 p-5 sm:p-6">
               <h3 class="card-title text-lg font-semibold">Moyennes par matière</h3>
@@ -127,9 +106,23 @@
                     </tr>
                   </thead>
                   <tbody id="subject-averages" phx-update="stream">
-                    <tr :for={{dom_id, average} <- @streams.averages} id={dom_id}>
+                    <tr
+                      :for={{dom_id, average} <- @streams.averages}
+                      id={dom_id}
+                      class="subject-average-row"
+                      phx-click={JS.patch(subject_url(@current_url, average.subject))}
+                    >
                       <th scope="row" class="font-normal text-[var(--muted-ink)]">
-                        {average.subject}
+                        <.link
+                          patch={subject_url(@current_url, average.subject)}
+                          class="flex items-center justify-between gap-3"
+                        >
+                          {average.subject}
+                          <.icon
+                            name="hero-chevron-right-mini"
+                            class="size-4 shrink-0 opacity-50"
+                          />
+                        </.link>
                       </th>
                       <td class="font-semibold text-[var(--day-ink)]">
                         {mark(average.score, average.out_of)}
@@ -152,44 +145,12 @@
               text="Aucune note publiée pour cette période."
             />
             <div id="grade-list" phx-update="stream" class="space-y-3">
-              <.content_card
+              <.grade_card
                 :for={{dom_id, grade} <- @streams.grades}
-                tag="article"
                 id={dom_id}
-                title_tag="h4"
-                truncate_title
-                data-new={to_string(CaptainNotes.GradeHistory.new?(grade))}
-              >
-                <:title><span title={grade.subject}>{grade.subject}</span></:title>
-                <:title_badge :if={CaptainNotes.GradeHistory.new?(grade)}>
-                  <span class="badge badge-sm normal-case border-0 bg-[var(--day-ink)] text-[var(--surface-background)]">
-                    Nouveau
-                  </span>
-                </:title_badge>
-                <:date>
-                  <time class="text-xs" datetime={Date.to_iso8601(grade.date)}>
-                    {Calendar.strftime(grade.date, "%d/%m/%Y")}
-                  </time>
-                </:date>
-                <div class="space-y-2 px-4 py-3">
-                  <div class="flex flex-wrap items-center justify-between gap-3">
-                    <p class="text-xl font-semibold text-[var(--day-ink)]">
-                      {mark(grade.score, grade.out_of)}
-                    </p>
-                    <span :if={grade.coefficient} class="text-xs text-base-content/60">
-                      Coefficient {grade.coefficient}
-                    </span>
-                  </div>
-                  <p :if={grade.comment && grade.comment != ""}>
-                    {grade.comment}
-                  </p>
-                  <div class="flex flex-wrap gap-x-5 gap-y-1 text-xs text-base-content/60">
-                    <span>Moy. classe : {grade.average || "—"}</span><span>Min. : {grade.min || "—"}</span><span>Max. : {grade.max || "—"}</span>
-                    <span :if={grade.bonus} class="badge badge-soft badge-xs">Bonus</span>
-                    <span :if={grade.optional} class="badge badge-soft badge-xs">Facultatif</span>
-                  </div>
-                </div>
-              </.content_card>
+                grade={grade}
+                subject_url={subject_url(@current_url, grade.subject)}
+              />
             </div>
             <.show_more_button
               :if={@remaining_grades != []}
@@ -201,6 +162,100 @@
           </div>
         </div>
       </div>
+      <div
+        :if={!@grades_error && !@error && @average_count > 0}
+        id="grade-simulation-link"
+        class="text-center"
+      >
+        <.link
+          patch={simulation_url(@current_url)}
+          class="text-sm text-[var(--day-ink)] underline underline-offset-4 hover:no-underline"
+        >
+          Simuler une note
+        </.link>
+      </div>
+    </section>
+
+    <section
+      :if={@section == "notes" && @simulating_grade}
+      id="grade-simulation"
+      aria-labelledby="simulation-title"
+      class="space-y-6"
+    >
+      <div class="messages-header">
+        <nav id="simulation-breadcrumb" aria-label="Fil d’Ariane" class="messages-breadcrumb">
+          <.back_link patch={notes_url(@current_url)} label="Retour aux notes" />
+        </nav>
+      </div>
+      <CaptainNotesWeb.GradeSimulationComponents.simulator
+        :if={!@grades_error && !@error}
+        form={@simulation_form}
+        subjects={@simulation_subjects}
+        result={@simulation_result}
+      />
+    </section>
+
+    <section
+      :if={@section == "notes" && @open_subject}
+      id="subject-detail"
+      aria-labelledby="subject-title"
+      class="space-y-6"
+    >
+      <div class="messages-header">
+        <nav id="subject-breadcrumb" aria-label="Fil d’Ariane" class="messages-breadcrumb">
+          <.back_link patch={notes_url(@current_url)} label="Retour aux notes" />
+        </nav>
+      </div>
+      <%= if @subject_detail do %>
+        <h2 id="subject-title" class="text-xl font-semibold text-[var(--day-ink)]">
+          {@subject_detail.title}
+        </h2>
+        <div class="grid items-start gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+          <div class="min-w-0 space-y-3">
+            <.average_summary
+              id="subject-average"
+              title="Moyenne de la matière"
+              score={@subject_detail.average.score}
+              class_score={@subject_detail.average.average}
+              out_of={@subject_detail.average.out_of}
+              points={@subject_detail.points}
+              class_points={@subject_detail.class_points}
+              chart_id="subject-trend"
+              chart_label={"moyennes en #{@subject_detail.title}"}
+              class_label={"Moyenne de la classe en #{@subject_detail.title}"}
+            />
+            <p
+              :if={length(@subject_detail.points) < 2 && length(@subject_detail.class_points) < 2}
+              id="subject-trend-empty"
+              class="px-1 text-sm text-base-content/60"
+            >
+              L’évolution apparaîtra dès que plusieurs moyennes auront été relevées.
+            </p>
+          </div>
+          <div class="min-w-0 space-y-4">
+            <h3 class="text-lg font-semibold">Notes de la matière</h3>
+            <.empty_state
+              :if={@subject_detail.grades == []}
+              id="subject-no-grades"
+              text="Aucune note publiée pour cette matière sur cette période."
+            />
+            <div id="subject-grade-list" class="space-y-3">
+              <.grade_card
+                :for={grade <- @subject_detail.grades}
+                id={"subject-grade-#{grade.id}"}
+                grade={grade}
+              />
+            </div>
+          </div>
+        </div>
+      <% else %>
+        <h2 id="subject-title" class="sr-only">Notes de la matière</h2>
+        <.empty_state
+          :if={!@loading && !@grades_error && !@error}
+          id="subject-not-found"
+          text="Cette matière n’est pas disponible pour cette période."
+        />
+      <% end %>
     </section>
 
     <section
@@ -390,12 +445,9 @@
                     <div
                       :for={pause <- lesson.pauses_before}
                       data-state={agenda_state(pause, @now)}
-                      class="agenda-pause flex items-center gap-4 py-3 text-base-content/55"
+                      class="agenda-pause flex items-center gap-4 py-2 text-base-content/55"
                     >
-                      <div class="w-12 shrink-0 text-sm tabular-nums">
-                        <p>{clock(pause.start)}</p>
-                        <p class="mt-1 text-xs">{clock(pause.end)}</p>
-                      </div>
+                      <div class="w-12 shrink-0" aria-hidden="true"></div>
                       <p class="flex min-w-0 flex-1 items-center gap-1.5 pl-4 text-sm italic">
                         {pause.label}
                         <span :if={agenda_state(pause, @now) == "current"} class="sr-only">

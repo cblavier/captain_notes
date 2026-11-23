@@ -531,7 +531,7 @@ defmodule CaptainNotesWeb.DashboardLiveTest do
           report = if mode == :empty, do: CaptainNotes.Pronote.Grades.parse(%{}), else: report
 
           report =
-            if mode == :many_grades do
+            if mode in [:many_grades, :subject_grades] do
               [grade] = report.grades
 
               %{
@@ -549,6 +549,39 @@ defmodule CaptainNotesWeb.DashboardLiveTest do
             else
               report
             end
+
+          report =
+            if mode == :subject_grades do
+              [average] = report.averages
+              grade = hd(report.grades)
+              score = if period == "semester2", do: "16", else: "14,5"
+              average = %{average | score: score, average: "12"}
+
+              history =
+                for {index, value} <- [{1, "13"}, {2, score}] do
+                  %{
+                    id: index,
+                    observed_at: DateTime.new!(Date.add(~D[2026-09-01], index), ~T[08:00:00]),
+                    data: %{
+                      "averages" => [
+                        average
+                        |> Map.merge(%{id: "rotated-#{index}", score: value})
+                        |> Jason.encode!()
+                        |> Jason.decode!()
+                      ]
+                    }
+                  }
+                end
+
+              report
+              |> Map.put(:averages, [average, %{average | id: "other", subject: "Français"}])
+              |> Map.put(:grades, [%{grade | id: "other", subject: "Français"} | report.grades])
+              |> Map.put(:average_history, history)
+            else
+              report
+            end
+
+          report = if mode == :subject_empty, do: %{report | grades: []}, else: report
 
           {:ok,
            Map.merge(report, %{
@@ -1426,7 +1459,7 @@ defmodule CaptainNotesWeb.DashboardLiveTest do
     view |> element("#nav-notes") |> render_click()
     render_async(view)
     assert_receive {:grades, "a", nil}
-    assert has_element?(view, "#overall-average", "14,5 / 20")
+    assert has_element?(view, "#overall-average", "14,50 / 20")
     assert has_element?(view, "#subject-averages", "Maths a")
     assert has_element?(view, "#grade-list", "Moy. classe : 11")
     assert has_element?(view, "#grade-list", "Min. : 3")
@@ -1450,6 +1483,104 @@ defmodule CaptainNotesWeb.DashboardLiveTest do
     refute has_element?(view, "#grade-list", "Maths a")
   end
 
+  test "a subject row opens its official history and all its grades, then returns without fetching",
+       %{conn: conn} do
+    Application.put_env(:captain_notes, :dashboard_test_mode, :subject_grades)
+    url = "/alice/notes?week=2026-09-21&period=semester1"
+    key = CaptainNotes.Pronote.Grades.subject_key("Maths a")
+    detail_url = "/alice/notes/matiere/#{key}?week=2026-09-21&period=semester1"
+    {:ok, view, _} = live(conn, url)
+    render_async(view)
+    assert_receive {:grades, "a", "semester1"}
+    view |> element("#grades-panel-averages") |> render_click()
+    view |> element("#show-more-grades") |> render_click()
+    assert has_element?(view, "#subject-averages a[href='#{detail_url}']", "Maths a")
+
+    view |> element("#averages-m") |> render_click()
+    assert_patch(view, detail_url)
+    assert has_element?(view, "#grades-content[hidden]")
+    assert has_element?(view, "#subject-title", "Maths a")
+    assert has_element?(view, "#subject-average", "14,50 / 20")
+    assert has_element?(view, "#class-subject-average", "12,00 / 20")
+    assert has_element?(view, "#subject-trend svg[aria-label*='Maths a']")
+    assert has_element?(view, "#subject-trend .class-average-trend")
+    assert has_element?(view, "#subject-grade-list article:nth-child(12)")
+    refute has_element?(view, "#subject-grade-list", "Français")
+    refute_received {:grades, _, _}
+
+    view |> element("#subject-breadcrumb a", "Retour aux notes") |> render_click()
+    assert_patch(view, url)
+    assert has_element?(view, "#grades-content[data-panel=averages]:not([hidden])")
+    assert has_element?(view, "#grade-list article:nth-child(10)")
+    refute has_element?(view, "#subject-detail")
+    refute_received {:grades, _, _}
+  end
+
+  test "direct subject links preserve the subject on period changes and clear it on child changes",
+       %{conn: conn} do
+    Application.put_env(:captain_notes, :dashboard_test_mode, :subject_grades)
+    key = CaptainNotes.Pronote.Grades.subject_key("Maths a")
+    path = "/alice/notes/matiere/#{key}"
+    {:ok, view, _} = live(conn, path)
+    render_async(view)
+    assert has_element?(view, "#responsive-header[data-page-url='#{path}?period=semester1']")
+    assert has_element?(view, "#subject-title", "Maths a")
+    assert has_element?(view, "#nav-notes[aria-current=page]")
+    assert_receive {:grades, "a", nil}
+    refute_received {:grades, _, _}
+
+    view |> form("#grade-period-form", %{"period" => "semester2"}) |> render_change()
+    render_async(view)
+    assert_patch(view, path <> "?period=semester2")
+    assert has_element?(view, "#subject-average", "16,00 / 20")
+    assert has_element?(view, "#subject-trend-tooltip-1", "16,00 / 20")
+    assert_receive {:grades, "a", "semester2"}
+
+    view |> element("#subject-breadcrumb a") |> render_click()
+    view |> element("#subject-averages a", "Maths a") |> render_click()
+    assert_patch(view, path <> "?period=semester2")
+    refute_received {:grades, _, _}
+
+    view |> element(".child-picker-option[data-child-id]:not([aria-current])") |> render_click()
+    render_async(view)
+    assert_patch(view, "/basile/notes?period=semester2")
+    refute has_element?(view, "#subject-detail")
+    assert has_element?(view, "#grade-list", "Maths b")
+    refute has_element?(view, "#grade-list", "Maths a")
+  end
+
+  test "subject details handle missing history, empty grades, unknown subjects and read failures",
+       %{conn: conn} do
+    key = CaptainNotes.Pronote.Grades.subject_key("Maths a")
+    path = "/alice/notes/matiere/#{key}?period=semester1"
+    {:ok, view, _} = live(conn, path)
+    render_async(view)
+    assert has_element?(view, "#subject-trend-empty")
+    refute has_element?(view, "#subject-trend")
+    assert has_element?(view, "#subject-grade-list article")
+
+    Application.put_env(:captain_notes, :dashboard_test_mode, :subject_empty)
+    view |> form("#grade-period-form", %{"period" => "semester2"}) |> render_change()
+    render_async(view)
+    assert has_element?(view, "#subject-no-grades")
+
+    render_patch(view, "/alice/notes/matiere/unknown?period=semester2")
+    assert has_element?(view, "#subject-not-found")
+    assert has_element?(view, "#subject-breadcrumb a")
+    refute has_element?(view, "#subject-grade-list")
+
+    Application.put_env(:captain_notes, :dashboard_test_mode, :grades_failure)
+    render_patch(view, path)
+    render_async(view)
+    assert has_element?(view, "#flash-error")
+    refute has_element?(view, "#subject-not-found")
+    refute has_element?(view, "#subject-average")
+    Application.delete_env(:captain_notes, :dashboard_test_mode)
+    view |> element("#retry-error") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#subject-average", "14,50 / 20")
+  end
+
   test "notes reveal five more at a time and reset on period and child changes", %{conn: conn} do
     Application.put_env(:captain_notes, :dashboard_test_mode, :many_grades)
     {:ok, view, _} = live(conn, "/alice/notes")
@@ -1466,7 +1597,7 @@ defmodule CaptainNotesWeb.DashboardLiveTest do
     view |> element("#show-more-grades") |> render_click()
     assert has_element?(view, "#grade-list article:nth-child(12)")
     refute has_element?(view, "#show-more-grades")
-    assert has_element?(view, "#overall-average", "14,5 / 20")
+    assert has_element?(view, "#overall-average", "14,50 / 20")
 
     view |> form("#grade-period-form", %{"period" => "semester2"}) |> render_change()
     render_async(view)
@@ -1541,6 +1672,127 @@ defmodule CaptainNotesWeb.DashboardLiveTest do
     {:ok, reopened, _} = live(conn, url)
     render_async(reopened)
     assert has_element?(reopened, "#grade-period-picker input[value=semester2][checked]")
+  end
+
+  test "grade simulation updates immediately and returns to averages in the same period", %{
+    conn: conn
+  } do
+    {:ok, view, _} = live(conn, "/alice/notes?period=semester2")
+    render_async(view)
+    assert_receive {:grades, "a", "semester2"}
+    view |> element("#grades-panel-averages") |> render_click()
+    view |> element("#grade-simulation-link a", "Simuler une note") |> render_click()
+    assert_patch(view, "/alice/notes/simulation?period=semester2")
+    assert has_element?(view, "#grades-content[hidden]")
+
+    assert has_element?(
+             view,
+             "#simulation-score[type=number][min='0'][max='20'][step='1'][value='15']"
+           )
+
+    assert has_element?(view, "#grade-simulation-form input[type=radio][value='1'][checked]")
+    assert has_element?(view, "#simulated-subject-average .simulation-score", "14,75")
+    assert has_element?(view, "#simulated-overall-average .simulation-delta", "+0,25")
+    assert page_title(view) == "Alice - Notes - Simuler une note"
+
+    view
+    |> form("#grade-simulation-form", simulation: %{score: "20", coefficient: "2"})
+    |> render_change()
+
+    assert has_element?(view, "#simulated-subject-average .simulation-score", "18,17")
+    assert has_element?(view, "#simulated-overall-average .simulation-delta", "+3,67")
+
+    view
+    |> form("#grade-simulation-form", simulation: %{score: "0", coefficient: "0.5"})
+    |> render_change()
+
+    assert has_element?(view, "#simulated-subject-average .simulation-delta", "-4,83")
+    refute_received {:grades, _, _}
+
+    view |> element("#simulation-breadcrumb a", "Retour aux notes") |> render_click()
+    assert_patch(view, "/alice/notes?period=semester2")
+    assert has_element?(view, "#grades-content[data-panel=averages]:not([hidden])")
+    refute has_element?(view, "#grade-simulation")
+    assert has_element?(view, "#overall-average", "14,50")
+  end
+
+  test "simulation step buttons recalculate averages and respect score limits", %{conn: conn} do
+    {:ok, view, _} = live(conn, "/alice/notes/simulation")
+    render_async(view)
+    view |> element("#simulation-increase") |> render_click()
+    assert has_element?(view, "#simulation-score[value='16']")
+    assert has_element?(view, "#simulated-subject-average .simulation-score", "15,25")
+    view |> element("#simulation-decrease") |> render_click()
+    assert has_element?(view, "#simulation-score[value='15']")
+
+    for {score, button, boundary} <- [{"19", "increase", "20"}, {"1", "decrease", "0"}] do
+      view |> form("#grade-simulation-form", simulation: %{score: score}) |> render_change()
+      view |> element("#simulation-#{button}") |> render_click()
+      assert has_element?(view, "#simulation-score[value='#{boundary}']")
+      assert has_element?(view, "#simulation-#{button}[disabled]")
+    end
+  end
+
+  test "simulation supports direct URLs, period changes and invalid form values", %{conn: conn} do
+    {:ok, view, _} = live(conn, "/alice/notes/simulation")
+    render_async(view)
+
+    assert has_element?(
+             view,
+             "#responsive-header[data-page-url='/alice/notes/simulation?period=semester1']"
+           )
+
+    assert has_element?(view, "#simulation-title", "Simuler une note")
+
+    view |> form("#grade-simulation-form", simulation: %{score: ""}) |> render_change()
+    assert has_element?(view, "#simulation-error", "entre 0 et 20")
+    refute has_element?(view, "#simulated-subject-average")
+
+    render_change(view, "simulate-grade", %{
+      "simulation" => %{"subject" => "unknown", "score" => "21", "coefficient" => "3"}
+    })
+
+    refute has_element?(view, "#simulated-subject-average")
+
+    view |> form("#grade-period-form", %{"period" => "semester2"}) |> render_change()
+    assert_patch(view, "/alice/notes/simulation?period=semester2")
+    render_async(view)
+    assert has_element?(view, "#simulation-score[value='15']")
+    assert has_element?(view, "#simulated-subject-average")
+    assert has_element?(view, "#simulation-breadcrumb a[href='/alice/notes?period=semester2']")
+  end
+
+  test "simulation changes subject and handles unavailable data", %{conn: conn} do
+    Application.put_env(:captain_notes, :dashboard_test_mode, :subject_grades)
+    {:ok, view, _} = live(conn, "/alice/notes/simulation?period=semester1")
+    render_async(view)
+
+    view
+    |> form("#grade-simulation-form",
+      simulation: %{subject: CaptainNotes.Pronote.Grades.subject_key("Maths a")}
+    )
+    |> render_change()
+
+    assert has_element?(view, "#simulated-subject-average .simulation-score")
+
+    view
+    |> form("#grade-simulation-form",
+      simulation: %{subject: CaptainNotes.Pronote.Grades.subject_key("Français")}
+    )
+    |> render_change()
+
+    assert has_element?(view, "#simulated-subject-average .simulation-score", "14,75")
+
+    Application.put_env(:captain_notes, :dashboard_test_mode, :subject_empty)
+    {:ok, missing, _} = live(conn, "/alice/notes/simulation")
+    render_async(missing)
+    assert has_element?(missing, "#simulated-subject-average", "Données insuffisantes")
+
+    Application.put_env(:captain_notes, :dashboard_test_mode, :empty)
+    {:ok, empty, _} = live(conn, "/alice/notes/simulation")
+    render_async(empty)
+    assert has_element?(empty, "#simulation-empty")
+    refute has_element?(empty, "#grade-simulation-form")
   end
 
   test "notes canonicalize default and invalid periods once", %{conn: conn} do

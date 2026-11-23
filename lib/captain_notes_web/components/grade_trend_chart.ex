@@ -3,6 +3,9 @@ defmodule CaptainNotesWeb.GradeTrendChart do
 
   attr :points, :list, required: true
   attr :class_points, :list, default: []
+  attr :id, :string, default: "overall-trend"
+  attr :label, :string, default: "moyennes générales"
+  attr :class_label, :string, default: "Moyenne générale de la classe"
 
   def chart(assigns) do
     assigns =
@@ -24,12 +27,12 @@ defmodule CaptainNotesWeb.GradeTrendChart do
       )
 
     ~H"""
-    <div :if={@points != [] or @class_points != []} id="overall-trend" class="overall-trend">
+    <div :if={@points != [] or @class_points != []} id={@id} class="overall-trend">
       <svg
         viewBox="0 0 600 140"
         preserveAspectRatio="none"
         role="img"
-        aria-label="Évolution des moyennes générales de l’élève et de la classe sur la période ; classe en gris clair"
+        aria-label={"Évolution des #{@label} de l’élève et de la classe sur la période ; classe en gris clair"}
       >
         <g
           :if={@class_points != []}
@@ -38,7 +41,7 @@ defmodule CaptainNotesWeb.GradeTrendChart do
           fill="#d1d5db"
           opacity="0.5"
         >
-          <title>Moyenne générale de la classe</title>
+          <title>{@class_label}</title>
           <path
             d={@class_path}
             fill="none"
@@ -59,8 +62,18 @@ defmodule CaptainNotesWeb.GradeTrendChart do
           vector-effect="non-scaling-stroke"
         />
       </svg>
-      <.marker :for={point <- @class_markers} point={point} prefix="class-trend" class?={true} />
-      <.marker :for={point <- @markers} point={point} prefix="trend" class?={false} />
+      <.marker
+        :for={point <- @class_markers}
+        point={point}
+        prefix={if @id == "overall-trend", do: "class-trend", else: "#{@id}-class"}
+        class?={true}
+      />
+      <.marker
+        :for={point <- @markers}
+        point={point}
+        prefix={if @id == "overall-trend", do: "trend", else: @id}
+        class?={false}
+      />
     </div>
     """
   end

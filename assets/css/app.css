@@ -193,7 +193,7 @@ html { touch-action: manipulation; scrollbar-gutter: stable; }
   color: var(--day-ink);
   border-bottom: 1px solid var(--day-line);
 }
-#grade-list .day-heading { padding-block: 0.5rem; }
+#grade-list .day-heading, #subject-grade-list .day-heading { padding-block: 0.5rem; }
 
 /* Child-specific accents on a shared neutral background. */
 .page-shell, .notification-banner {
@@ -866,6 +866,14 @@ body.captain-mirror dialog:modal {
 .overall-trend > svg { display: block; width: 100%; height: 100%; opacity: 0.8; }
 .subject-averages-scroll { scrollbar-width: none; }
 .subject-averages-scroll::-webkit-scrollbar { display: none; }
+.subject-average-row { cursor: pointer; transition: background-color 150ms ease; }
+.subject-average-row:hover, .subject-average-row:focus-within { background: var(--day-tint); }
+.subject-average-row a:focus-visible { outline: 2px solid var(--day-ink); outline-offset: 4px; border-radius: 2px; }
+.simulation-input { border-color: var(--day-line); background-color: var(--surface-background); font-size: 1rem; }
+.simulation-input:focus { outline: 2px solid var(--day-ink); outline-offset: 2px; }
+#simulation-subject { height: 3rem; min-height: 3rem; }
+.simulation-score-controls > :is(input, button) { box-sizing: border-box; height: 2.75rem; min-height: 2.75rem; }
+.simulation-radio { color: var(--day-ink); }
 @media (width >= 640px) {
   .overall-summary { --trend-inset: 1.5rem; }
 }
@@ -905,6 +913,7 @@ body.captain-mirror dialog:modal {
 
 @media (width < 1024px) {
   #grades-content[data-panel="latest"] #grade-averages,
+  #grades-content[data-panel="latest"] #grade-simulation-link,
   #grades-content[data-panel="averages"] #latest-grades { display: none; }
 }
 

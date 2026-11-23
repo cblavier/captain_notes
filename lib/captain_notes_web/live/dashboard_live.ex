@@ -3,6 +3,7 @@ defmodule CaptainNotesWeb.DashboardLive do
   import CaptainNotesWeb.TimetableComponents
   import CaptainNotesWeb.EmptyStateComponents
   import CaptainNotesWeb.ContentComponents
+  import CaptainNotesWeb.GradeComponents
   import CaptainNotesWeb.MessageComponents
 
   @impl true
@@ -39,6 +40,12 @@ defmodule CaptainNotesWeb.DashboardLive do
         week_overview_start: Date.beginning_of_week(today),
         first_lesson_date: nil,
         grades_panel: "latest",
+        open_subject: nil,
+        subject_detail: nil,
+        simulating_grade: false,
+        simulation_subjects: [],
+        simulation_form: to_form(CaptainNotes.GradeSimulation.defaults([]), as: :simulation),
+        simulation_result: {:error, :unavailable},
         grade_period: nil,
         grade_periods: [],
         grades_error: nil,
@@ -142,7 +149,10 @@ defmodule CaptainNotesWeb.DashboardLive do
     slug = params["child"]
 
     section =
-      case params["section"] do
+      case if(socket.assigns.live_action in [:subject, :simulation],
+             do: "notes",
+             else: params["section"]
+           ) do
         "timetable" -> "timetable"
         "devoirs" -> "devoirs"
         "notes" -> "notes"
@@ -171,6 +181,13 @@ defmodule CaptainNotesWeb.DashboardLive do
         week: week,
         mode: mode,
         section: section,
+        open_subject: if(section == "notes", do: params["subject"]),
+        simulating_grade: socket.assigns.live_action == :simulation,
+        grades_panel:
+          if(socket.assigns.live_action == :simulation,
+            do: "averages",
+            else: socket.assigns.grades_panel
+          ),
         open_lesson: if(section == "agenda", do: params["lesson"]),
         open_discussion:
           if(section in ["messages", "parent-messages", "carnet"], do: params["discussion"]),
@@ -185,7 +202,7 @@ defmodule CaptainNotesWeb.DashboardLive do
     # The canonical URL patch after loading must not fetch the same data twice.
     cond do
       socket.assigns.loaded_selection == {slug, section, mode, week, period} ->
-        {:noreply, socket}
+        {:noreply, socket |> assign_subject_detail() |> assign_simulation()}
 
       section == "timetable" and not is_nil(child) and
           match?({^slug, "timetable", _, _, _}, socket.assigns.loaded_selection) ->
@@ -274,6 +291,35 @@ defmodule CaptainNotesWeb.DashboardLive do
   def handle_event("grades-panel", %{"panel" => panel}, socket)
       when panel in ["latest", "averages"] do
     {:noreply, assign(socket, :grades_panel, panel)}
+  end
+
+  def handle_event("simulate-grade", %{"simulation" => params}, socket) when is_map(params) do
+    if socket.assigns.simulating_grade do
+      {:noreply,
+       assign(socket,
+         simulation_form:
+           to_form(Map.take(params, ["subject", "coefficient", "score"]), as: :simulation),
+         simulation_result:
+           CaptainNotes.GradeSimulation.simulate(socket.private[:grade_report], params)
+       )}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event("step-simulation-score", %{"step" => step}, socket)
+      when step in ["-1", "1"] do
+    params = socket.assigns.simulation_form.params
+
+    score =
+      case Integer.parse(params["score"] || "") do
+        {score, ""} -> score
+        _ -> 15
+      end
+
+    score = score |> Kernel.+(String.to_integer(step)) |> max(0) |> min(20)
+    params = Map.put(params, "score", Integer.to_string(score))
+    handle_event("simulate-grade", %{"simulation" => params}, socket)
   end
 
   def handle_event("mark-discussion", %{"id" => id}, socket) do
@@ -701,6 +747,10 @@ defmodule CaptainNotesWeb.DashboardLive do
       message_saving: nil,
       loaded_selection: nil,
       grades_error: nil,
+      subject_detail: nil,
+      simulation_subjects: [],
+      simulation_form: to_form(CaptainNotes.GradeSimulation.defaults([]), as: :simulation),
+      simulation_result: {:error, :unavailable},
       grade_count: 0,
       remaining_grades: [],
       average_count: 0,
@@ -728,6 +778,7 @@ defmodule CaptainNotesWeb.DashboardLive do
     )
     |> stream(:events, [], reset: true)
     |> put_private(:visible_grades, [])
+    |> put_private(:grade_report, nil)
     |> stream(:grades, [], reset: true)
     |> stream(:averages, [], reset: true)
     |> stream(:menu_days, [], reset: true)
@@ -1137,6 +1188,20 @@ defmodule CaptainNotesWeb.DashboardLive do
     week = Keyword.get(overrides, :week, socket.assigns.week)
     period = Keyword.get(overrides, :period, socket.assigns.grade_period)
 
+    simulation =
+      Map.get(socket.assigns, :simulating_grade, false) and
+        not Keyword.has_key?(overrides, :section) and not Keyword.has_key?(overrides, :child)
+
+    subject =
+      Keyword.get(
+        overrides,
+        :subject,
+        if(Keyword.has_key?(overrides, :child) or Keyword.has_key?(overrides, :section),
+          do: nil,
+          else: Map.get(socket.assigns, :open_subject)
+        )
+      )
+
     discussion =
       Keyword.get(
         overrides,
@@ -1161,7 +1226,11 @@ defmodule CaptainNotesWeb.DashboardLive do
           ~p"/#{child_slug(child)}/reglages"
 
         "notes" when not is_nil(child) ->
-          ~p"/#{child_slug(child)}/notes"
+          cond do
+            simulation -> ~p"/#{child_slug(child)}/notes/simulation"
+            subject -> ~p"/#{child_slug(child)}/notes/matiere/#{subject}"
+            true -> ~p"/#{child_slug(child)}/notes"
+          end
 
         inbox when inbox in ["messages", "parent-messages", "carnet"] and not is_nil(child) ->
           if discussion,
@@ -1185,6 +1254,84 @@ defmodule CaptainNotesWeb.DashboardLive do
   defp lesson_key(lesson) do
     :crypto.hash(:sha256, lesson.id <> NaiveDateTime.to_iso8601(lesson.start))
     |> Base.url_encode64(padding: false)
+  end
+
+  defp subject_url(url, subject) do
+    uri = URI.parse(notes_url(url))
+    key = CaptainNotes.Pronote.Grades.subject_key(subject)
+    URI.to_string(%{uri | path: uri.path <> "/matiere/" <> key})
+  end
+
+  defp notes_url(url) do
+    uri = URI.parse(url)
+
+    URI.to_string(%{
+      uri
+      | path:
+          uri.path
+          |> String.split("/matiere/", parts: 2)
+          |> hd()
+          |> String.trim_trailing("/simulation")
+    })
+  end
+
+  defp simulation_url(url) do
+    uri = URI.parse(notes_url(url))
+    URI.to_string(%{uri | path: uri.path <> "/simulation"})
+  end
+
+  defp assign_simulation(socket) do
+    if socket.assigns.simulating_grade do
+      report = socket.private[:grade_report]
+      subjects = CaptainNotes.GradeSimulation.subjects(report)
+      params = socket.assigns.simulation_form.params
+
+      params =
+        if Enum.any?(subjects, &(elem(&1, 1) == params["subject"])),
+          do: params,
+          else: CaptainNotes.GradeSimulation.defaults(subjects)
+
+      assign(socket,
+        page_title:
+          "#{page_title(socket.assigns.child, socket.assigns.selected_slug, "notes")} - Simuler une note",
+        simulation_subjects: subjects,
+        simulation_form: to_form(params, as: :simulation),
+        simulation_result: CaptainNotes.GradeSimulation.simulate(report, params)
+      )
+    else
+      socket
+    end
+  end
+
+  defp assign_subject_detail(socket) do
+    report = socket.private[:grade_report]
+    key = socket.assigns.open_subject
+
+    average =
+      if report && key do
+        Enum.find(report.averages, &(CaptainNotes.Pronote.Grades.subject_key(&1.subject) == key))
+      end
+
+    detail =
+      if average do
+        history = Map.get(report, :average_history, [])
+
+        %{
+          title: CaptainNotes.Pronote.DisplayName.subject(average.subject),
+          average: average,
+          grades: Enum.filter(report.grades, &(&1.subject == average.subject)),
+          points: CaptainNotes.Pronote.GradeTrend.subject_points(history, average.subject),
+          class_points:
+            CaptainNotes.Pronote.GradeTrend.subject_points(history, average.subject, :average)
+        }
+      end
+
+    title = page_title(socket.assigns.child, socket.assigns.selected_slug, socket.assigns.section)
+
+    assign(socket,
+      subject_detail: detail,
+      page_title: if(detail, do: "#{title} - #{detail.title}", else: title)
+    )
   end
 
   defp lesson_url(url, key) do
@@ -1296,6 +1443,9 @@ defmodule CaptainNotesWeb.DashboardLive do
     |> stream(:averages, Enum.sort_by(report.averages, &subject_sort_key(&1.subject)),
       reset: true
     )
+    |> put_private(:grade_report, report)
+    |> assign_subject_detail()
+    |> assign_simulation()
   end
 
   defp apply_result(socket, :menus, {:ok, menus}) do
@@ -1376,15 +1526,6 @@ defmodule CaptainNotesWeb.DashboardLive do
     end
 
     assign(socket, :notifications, CaptainNotes.NotificationBanners.list(account_id))
-  end
-
-  defp mark(nil, _out_of), do: "Non disponible"
-
-  defp mark(score, out_of) do
-    case Float.parse(String.replace(score, ",", ".")) do
-      {_, ""} when not is_nil(out_of) -> "#{score} / #{out_of}"
-      _ -> score
-    end
   end
 
   defp grouped(items, date_fun) do

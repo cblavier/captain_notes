@@ -1,6 +1,54 @@
 defmodule CaptainNotes.Pronote.DisplayName do
   @moduledoc false
 
+  @subjects %{
+    "francais" => "Français",
+    "mathematiques" => "Mathématiques",
+    "histoiregeographie" => "Histoire-géographie",
+    "physiquechimie" => "Physique-chimie",
+    "sciencesvieterre" => "Sciences de la vie et de la Terre",
+    "sciencesvieetterre" => "Sciences de la vie et de la Terre",
+    "sciencesdelavieetdelaterre" => "Sciences de la vie et de la Terre",
+    "svt" => "Sciences de la vie et de la Terre",
+    "edphysiquesport" => "Éducation physique et sportive",
+    "educationphysiqueetsportive" => "Éducation physique et sportive",
+    "eps" => "Éducation physique et sportive",
+    "educationmusicale" => "Éducation musicale",
+    "artsplastiques" => "Arts plastiques",
+    "ensmoralcivique" => "Enseignement moral et civique",
+    "enseignementmoraletcivique" => "Enseignement moral et civique",
+    "emc" => "Enseignement moral et civique",
+    "technologie" => "Technologie",
+    "pecrite" => "Production écrite",
+    "porale" => "Production orale",
+    "poraleencontinu" => "Production orale en continu",
+    "comprehension" => "Compréhension",
+    "expression" => "Expression"
+  }
+
+  def subject(name) do
+    name
+    |> String.split(">")
+    |> Enum.map_join(" > ", fn part ->
+      part = String.trim(part)
+
+      key =
+        part
+        |> String.downcase()
+        |> String.normalize(:nfd)
+        |> String.replace(~r/[^a-z0-9]/u, "")
+
+      case Regex.run(
+             ~r/^(ANGLAIS|ALLEMAND|ESPAGNOL|ITALIEN|CHINOIS)( LV[12])?$/,
+             String.upcase(part)
+           ) do
+        [_, language, level] -> String.capitalize(language) <> level
+        [_, language] -> String.capitalize(language)
+        _ -> Map.get(@subjects, key, String.capitalize(part))
+      end
+    end)
+  end
+
   def full(nil), do: ""
 
   def full(name) do

@@ -319,4 +319,33 @@ defmodule CaptainNotesWeb.LoginControllerTest do
     assert get_session(restored, "auth_expires_at") == expiry
     assert get_session(restored, "auth_account") == "child-1"
   end
+
+  test "login restores the grade simulator and its selected period" do
+    target = "/alice/notes/simulation?period=semester2"
+    redirected = build_conn() |> get(target)
+    assert redirected_to(redirected) == CaptainNotesWeb.NotesDestination.login_url(target)
+
+    conn =
+      build_conn()
+      |> post("/login", %{"account" => "family", "pin" => "01234567", "return_to" => target})
+
+    assert redirected_to(conn) == target
+    assert CaptainNotesWeb.NotesDestination.validate("/alice/messages/simulation") == nil
+    assert CaptainNotesWeb.NotesDestination.validate("/alice/notes/simulation/extra") == nil
+  end
+
+  test "login restores a subject detail and its selected period" do
+    key = CaptainNotes.Pronote.Grades.subject_key("Mathématiques")
+    target = "/alice/notes/matiere/#{key}?period=semester2"
+    redirected = build_conn() |> get(target)
+    assert redirected_to(redirected) == CaptainNotesWeb.NotesDestination.login_url(target)
+    assert CaptainNotesWeb.NotesDestination.validate(target) == target
+
+    conn =
+      build_conn()
+      |> post("/login", %{"account" => "family", "pin" => "01234567", "return_to" => target})
+
+    assert redirected_to(conn) == target
+    assert CaptainNotesWeb.NotesDestination.validate("/alice/messages/matiere/#{key}") == nil
+  end
 end

@@ -2,6 +2,10 @@ defmodule CaptainNotes.Pronote.Grades do
   @moduledoc "Published marks and averages. Values remain strings; missing statistics are never recalculated."
   alias CaptainNotes.Pronote.Lesson
 
+  def subject_key(subject) do
+    :crypto.hash(:sha256, subject) |> Base.url_encode64(padding: false)
+  end
+
   def period_key(nil), do: nil
 
   def period_key(name) do

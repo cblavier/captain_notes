@@ -2,14 +2,32 @@ defmodule CaptainNotes.Pronote.GradeTrend do
   @moduledoc "Chronological observations of official PRONOTE averages, expressed on a scale of 20."
 
   def points(snapshots, series \\ :overall) when series in [:overall, :class_overall] do
+    observations(snapshots, series, fn snapshot ->
+      %{overall: value(snapshot, :overall), class_overall: value(snapshot, :class_overall)}
+    end)
+  end
+
+  def subject_points(snapshots, subject, series \\ :score) when series in [:score, :average] do
+    observations(snapshots, series, fn snapshot ->
+      # PRONOTE resource IDs rotate between sessions; the published subject name
+      # also distinguishes subsubjects such as written and spoken English.
+      average = Enum.find(snapshot.data["averages"] || [], &(&1["subject"] == subject)) || %{}
+
+      %{
+        score: normalized(average["score"], average["out_of"]),
+        average: normalized(average["average"], average["out_of"])
+      }
+    end)
+  end
+
+  defp observations(snapshots, series, values) do
     snapshots
     |> Enum.sort_by(&{DateTime.to_unix(&1.observed_at, :microsecond), &1.id}, :desc)
     # Select the latest complete observation for each date shown on the chart.
     |> Enum.uniq_by(&DateTime.to_date(&1.observed_at))
     |> Enum.reverse()
     |> Enum.map(fn snapshot ->
-      {snapshot.observed_at,
-       %{overall: value(snapshot, :overall), class_overall: value(snapshot, :class_overall)}}
+      {snapshot.observed_at, values.(snapshot)}
     end)
     # Keep both observations whenever either overall average changes.
     |> Enum.dedup_by(&elem(&1, 1))
@@ -22,8 +40,12 @@ defmodule CaptainNotes.Pronote.GradeTrend do
   end
 
   defp value(snapshot, series) do
-    score = number(snapshot.data[Atom.to_string(series)])
-    scale = number(snapshot.data["overall_out_of"])
+    normalized(snapshot.data[Atom.to_string(series)], snapshot.data["overall_out_of"])
+  end
+
+  defp normalized(score, scale) do
+    score = number(score)
+    scale = number(scale)
 
     if is_number(score) and is_number(scale) and scale > 0 and score >= 0 and score <= scale,
       do: score / scale * 20,
